@@ -72,18 +72,27 @@ export async function fetchRdf(
   const rawContentType = response.headers.get('content-type');
   const finalUrl = response.url || url;
 
-  let body: string;
-  try {
-    body = await response.text();
-  } catch (cause) {
-    throw new RdfFetchError(
-      `Failed to read response body from ${finalUrl}.`,
-      {
-        cause,
-        url: finalUrl,
-        ...(rawContentType !== null && { contentType: rawContentType }),
-      },
-    );
+  // Stream the body straight into the parser when the response exposes a
+  // `ReadableStream` (real `fetch`), so the document is never fully
+  // buffered into a string before parsing. Fall back to `response.text()`
+  // for response shapes without a streamable body (e.g. some mocks). Both
+  // routes go through `parseRdf`, which always streams quad-by-quad.
+  let body: string | ReadableStream<Uint8Array>;
+  if (response.body !== null && response.body !== undefined) {
+    body = response.body;
+  } else {
+    try {
+      body = await response.text();
+    } catch (cause) {
+      throw new RdfFetchError(
+        `Failed to read response body from ${finalUrl}.`,
+        {
+          cause,
+          url: finalUrl,
+          ...(rawContentType !== null && { contentType: rawContentType }),
+        },
+      );
+    }
   }
 
   const dataset = await parseRdf(body, rawContentType, {

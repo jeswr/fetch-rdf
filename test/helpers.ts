@@ -70,6 +70,57 @@ export function makeJsonLd(n: number): string {
   return JSON.stringify(node);
 }
 
+/**
+ * Build a `ReadableStream<Uint8Array>` that yields `chunks` one at a time.
+ * Each chunk is released only when the consumer pulls it (default
+ * ReadableStream backpressure), so the stream is a faithful model of a
+ * network body delivered incrementally — letting a test observe the parser
+ * consuming chunks before the source is fully drained.
+ */
+export function chunkedByteStream(chunks: string[]): ReadableStream<Uint8Array> {
+  const enc = new TextEncoder();
+  let i = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (i < chunks.length) {
+        controller.enqueue(enc.encode(chunks[i]!));
+        i += 1;
+      } else {
+        controller.close();
+      }
+    },
+  });
+}
+
+/**
+ * A `ReadableStream<Uint8Array>` whose final chunk is withheld behind a
+ * `gate` promise. The consumer can pull and process every earlier chunk,
+ * but the stream stays open (not drained) until the test resolves the gate
+ * — so a test can assert quads have already landed while the source is
+ * still mid-flight. Also records how many chunks have been pulled.
+ */
+export function gatedByteStream(
+  chunks: string[],
+  gate: Promise<void>,
+): { stream: ReadableStream<Uint8Array>; pulls: () => number } {
+  const enc = new TextEncoder();
+  let i = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (i >= chunks.length) {
+        controller.close();
+        return;
+      }
+      // Withhold the LAST chunk until the gate opens.
+      if (i === chunks.length - 1) await gate;
+      controller.enqueue(enc.encode(chunks[i]!));
+      i += 1;
+      if (i === chunks.length) controller.close();
+    },
+  });
+  return { stream, pulls: () => i };
+}
+
 /** Build a `Response`-shaped object suitable for handing to a mock fetch.
  *
  * Note: the WHATWG `Response` constructor *adds* a default

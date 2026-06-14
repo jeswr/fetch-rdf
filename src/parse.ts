@@ -14,12 +14,30 @@
  * pattern below is the same one documented in the master-repo
  * `solid-pod-data-access` skill.
  *
+ * ## Always-stream invariant
+ *
+ * `parseRdf` **never** buffers the whole document into an intermediate
+ * quad array. Both the n3 family (Turtle / N-Triples / N-Quads / TriG via
+ * n3's {@link N3StreamParser}) and JSON-LD (via `jsonld-streaming-parser`'s
+ * {@link JsonLdParser}) are driven through their *streaming* parsers, and
+ * each emitted quad is pushed straight into an n3 {@link N3Store} as it
+ * arrives. `maxQuads` is just an optional inline check during that stream
+ * (unset ⇒ no cap ⇒ unbounded, but **still streamed**). A `ReadableStream`
+ * body is pumped chunk-by-chunk into the parser, so peak memory is bounded
+ * by the parser's own lexer window plus the growing Store — never by a
+ * second full copy of the parsed quads.
+ *
+ * The synchronous `new N3Parser(...).parse(body)` array form is
+ * deliberately **not** used anywhere in this file: it buffers the entire
+ * document into an in-memory `Quad[]` before returning, defeating
+ * streaming. A static guard (`test/no-sync-buffering.test.ts`) fails the
+ * build if that buffering API is reintroduced here.
+ *
  * @packageDocumentation
  */
 
 import contentType from 'content-type';
-import datasetFactory from '@rdfjs/dataset';
-import { Parser as N3Parser, StreamParser as N3StreamParser } from 'n3';
+import { Store as N3Store, StreamParser as N3StreamParser } from 'n3';
 import { JsonLdParser } from 'jsonld-streaming-parser';
 import type { DatasetCore, Quad } from '@rdfjs/types';
 import { RdfFetchError, ParseLimitError } from './errors.js';
@@ -85,10 +103,27 @@ const JSON_LD_FAMILY = new Set<string>([
 ]);
 
 /**
+ * A request/response body `parseRdf` can stream from: either an
+ * already-materialised `string`, or a WHATWG `ReadableStream` of bytes
+ * (e.g. `Response.body`). A string is fed into the streaming parser
+ * incrementally (never re-parsed in one buffering call); a byte stream is
+ * pumped chunk-by-chunk so the document is never fully buffered by us.
+ */
+export type RdfBody = string | ReadableStream<Uint8Array>;
+
+/**
  * Parse a Turtle / N-Triples / N-Quads / TriG / JSON-LD body into a
  * fresh in-memory `DatasetCore`.
  *
- * @param body - The raw response body as a string.
+ * The body is **always streamed** through the relevant streaming parser
+ * (n3 {@link N3StreamParser} or `jsonld-streaming-parser`'s
+ * {@link JsonLdParser}), quad-by-quad, into a fresh n3 `Store`. There is
+ * no synchronous "parse the whole document into an array first" fast-path
+ * — see the always-stream invariant in the module docs.
+ *
+ * @param body - The raw response body, as either a `string` or a
+ *   `ReadableStream<Uint8Array>` (e.g. `Response.body`). Both go through
+ *   the streaming parser; a byte stream is pumped chunk-by-chunk.
  * @param contentTypeHeader - The raw `Content-Type` response header
  *   value. `null` is treated as `text/turtle` (the Solid Protocol §5.2
  *   default).
@@ -108,7 +143,7 @@ const JSON_LD_FAMILY = new Set<string>([
  *   (counted before de-duplication).
  */
 export async function parseRdf(
-  body: string,
+  body: RdfBody,
   contentTypeHeader: string | null,
   options: ParseRdfOptions = {},
 ): Promise<DatasetCore> {
@@ -128,32 +163,17 @@ export async function parseRdf(
   validateMaxQuads(maxQuads);
 
   if (N3_FAMILY.has(mediaType)) {
-    let quads: Quad[];
-    try {
-      quads = await parseN3(body, mediaType, baseIRI, maxQuads);
-    } catch (cause) {
-      // A cap hit is reported as-is — it's not a "malformed body" failure.
-      if (cause instanceof ParseLimitError) throw cause;
-      throw new RdfFetchError(
-        `Failed to parse ${mediaType} body${baseIRI ? ` at ${baseIRI}` : ''}.`,
-        { cause, contentType: rawHeader, ...(baseIRI !== undefined && { url: baseIRI }) },
-      );
-    }
-    return datasetFactory.dataset(quads);
+    return streamN3(body, mediaType, baseIRI, maxQuads, rawHeader);
   }
 
   if (JSON_LD_FAMILY.has(mediaType)) {
-    let quads: Quad[];
-    try {
-      quads = await parseJsonLd(body, baseIRI, maxQuads, options.documentLoader);
-    } catch (cause) {
-      if (cause instanceof ParseLimitError) throw cause;
-      throw new RdfFetchError(
-        `Failed to parse ${mediaType} body${baseIRI ? ` at ${baseIRI}` : ''}.`,
-        { cause, contentType: rawHeader, ...(baseIRI !== undefined && { url: baseIRI }) },
-      );
-    }
-    return datasetFactory.dataset(quads);
+    return streamJsonLd(
+      body,
+      baseIRI,
+      maxQuads,
+      options.documentLoader,
+      rawHeader,
+    );
   }
 
   throw new RdfFetchError(
@@ -176,49 +196,45 @@ export function extractMediaType(headerValue: string | null): string | null {
   }
 }
 
-/** Internal: parse an n3-family (Turtle / N-Triples / N-Quads / TriG)
- * body and collect its quads, optionally aborting at a `maxQuads` cap.
+/** Internal: stream an n3-family (Turtle / N-Triples / N-Quads / TriG)
+ * body through n3's {@link N3StreamParser} into a fresh `Store`,
+ * optionally aborting at a `maxQuads` cap.
  *
- * Uncapped, we keep the original synchronous array fast-path
- * (`Parser.parse(body)`) — no per-quad overhead and unchanged behaviour.
- *
- * Capped, we stream through n3's `StreamParser` and `destroy()` it the
- * moment the count would exceed the cap. Streaming (rather than throwing
- * from the synchronous callback form) is what lets us cleanly *stop* the
- * parse: n3's lexer runs partly in microtasks, so a throw from the
- * callback escapes as an uncaught exception instead of propagating out of
- * `parse()` — `destroy()` on the stream is the supported abort. */
-function parseN3(
-  body: string,
+ * Streaming (rather than the synchronous array parse) is mandatory here:
+ * it is what keeps peak memory bounded by the lexer window + the Store —
+ * never a second full `Quad[]` copy — and it is also what lets us cleanly
+ * *stop* on a cap hit. n3's lexer runs partly in microtasks, so a throw
+ * from the synchronous callback form escapes as an uncaught exception
+ * instead of propagating out of `parse()`; `destroy()` on the stream is
+ * the supported abort. */
+async function streamN3(
+  body: RdfBody,
   mediaType: string,
   baseIRI: string | undefined,
   maxQuads: number | undefined,
-): Promise<Quad[]> {
+  rawHeader: string,
+): Promise<DatasetCore> {
   // n3's parsers accept an optional `format` so they switch into
   // line-mode / quads-mode based on the media type. Passing the media
   // type keeps the parser's own dispatch in charge.
-  if (maxQuads === undefined) {
-    // Uncapped fast-path: synchronous array parse, original behaviour.
-    const parser = new N3Parser({
-      format: mediaType,
-      ...(baseIRI !== undefined && { baseIRI }),
-    });
-    return Promise.resolve(parser.parse(body));
-  }
-
-  return new Promise<Quad[]>((resolve, reject) => {
-    const parser = new N3StreamParser({
-      format: mediaType,
-      ...(baseIRI !== undefined && { baseIRI }),
-    });
-    collectCapped(parser, body, maxQuads, resolve, reject);
+  const parser = new N3StreamParser({
+    format: mediaType,
+    ...(baseIRI !== undefined && { baseIRI }),
   });
+  try {
+    return await streamIntoStore(parser, body, maxQuads);
+  } catch (cause) {
+    // A cap hit is reported as-is — it's not a "malformed body" failure.
+    if (cause instanceof ParseLimitError) throw cause;
+    throw new RdfFetchError(
+      `Failed to parse ${mediaType} body${baseIRI ? ` at ${baseIRI}` : ''}.`,
+      { cause, contentType: rawHeader, ...(baseIRI !== undefined && { url: baseIRI }) },
+    );
+  }
 }
 
-/** Internal: stream a JSON-LD body through `JsonLdParser` and collect
- * the emitted quads, optionally aborting at a `maxQuads` cap. Uses
- * `parser.write(body); parser.end()` rather than piping a Node stream so
- * we don't depend on `Readable.from` shims in browsers.
+/** Internal: stream a JSON-LD body through `JsonLdParser` into a fresh
+ * `Store`, optionally aborting at a `maxQuads` cap.
  *
  * Remote `@context` resolution goes through `documentLoader`, defaulting
  * to {@link SAFE_NO_REMOTE_CONTEXT_LOADER} so a remote context can never
@@ -230,83 +246,153 @@ function parseN3(
  * jsonld-streaming-parser passes for plain literals. Letting
  * `JsonLdParser` use its own default factory (`@rdfjs/data-model`)
  * sidesteps the incompatibility; the resulting quads are still RDF/JS
- * `Quad`s which `@rdfjs/dataset` accepts. */
-function parseJsonLd(
-  body: string,
+ * `Quad`s which the n3 `Store` accepts. */
+async function streamJsonLd(
+  body: RdfBody,
   baseIRI: string | undefined,
   maxQuads: number | undefined,
   documentLoader: RemoteContextLoader | undefined,
-): Promise<Quad[]> {
-  return new Promise<Quad[]>((resolve, reject) => {
-    const parser = new JsonLdParser({
-      ...(baseIRI !== undefined && { baseIRI }),
-      // Cast: `RemoteContextLoader` is structurally the loader interface
-      // jsonld-streaming-parser expects (`load(url): Promise<context>`),
-      // declared locally so consumers don't depend on the transitive
-      // `jsonld-context-parser` package.
-      documentLoader: (documentLoader ??
-        SAFE_NO_REMOTE_CONTEXT_LOADER) as never,
-    });
-    collectCapped(parser, body, maxQuads, resolve, reject);
+  rawHeader: string,
+): Promise<DatasetCore> {
+  const parser = new JsonLdParser({
+    ...(baseIRI !== undefined && { baseIRI }),
+    // Cast: `RemoteContextLoader` is structurally the loader interface
+    // jsonld-streaming-parser expects (`load(url): Promise<context>`),
+    // declared locally so consumers don't depend on the transitive
+    // `jsonld-context-parser` package.
+    documentLoader: (documentLoader ??
+      SAFE_NO_REMOTE_CONTEXT_LOADER) as never,
   });
+  try {
+    return await streamIntoStore(parser, body, maxQuads);
+  } catch (cause) {
+    if (cause instanceof ParseLimitError) throw cause;
+    throw new RdfFetchError(
+      `Failed to parse application/ld+json body${baseIRI ? ` at ${baseIRI}` : ''}.`,
+      { cause, contentType: rawHeader, ...(baseIRI !== undefined && { url: baseIRI }) },
+    );
+  }
 }
 
 /**
  * Minimal shape shared by n3's `StreamParser` and `jsonld-streaming-parser`'s
  * `JsonLdParser`: a writable, destroyable event emitter that emits `data`
  * quads, an `error`, and `end`. Declared locally to drive both through one
- * capped-collection routine.
+ * streaming-collection routine. `write` accepts a `string` chunk or a
+ * `Uint8Array` chunk — both parsers are Node `Transform` streams.
  */
 interface QuadEmittingStream {
   on(event: 'data', listener: (quad: Quad) => void): unknown;
   on(event: 'error', listener: (err: unknown) => void): unknown;
   on(event: 'end', listener: () => void): unknown;
-  write(chunk: string): unknown;
+  write(chunk: string | Uint8Array): unknown;
   end(): unknown;
   destroy(): unknown;
 }
 
 /**
- * Drive a streaming parser to completion, collecting emitted quads and
- * aborting (via `destroy()`) the moment the count would exceed `maxQuads`.
- * Shared by the n3 (`StreamParser`) and JSON-LD (`JsonLdParser`) paths so
- * the cap semantics are identical on both.
+ * Drive a streaming parser to completion, pushing each emitted quad
+ * **straight into a fresh n3 `Store`** as it arrives — never collecting
+ * into an intermediate `Quad[]` — and aborting (via `destroy()`) the
+ * moment the count would exceed `maxQuads`. Shared by the n3
+ * (`StreamParser`) and JSON-LD (`JsonLdParser`) paths so the streaming +
+ * cap semantics are identical on both.
+ *
+ * The returned promise resolves with the `Store` only after the parser
+ * emits `end`; an `error` (or a cap hit) rejects it. A `ReadableStream`
+ * body is pumped chunk-by-chunk so the document is never fully buffered by
+ * us; a `string` body is written to the parser in one `write` (the parser
+ * still tokenises it incrementally — we never re-buffer the quads).
+ *
+ * The cap counts **statements the parser emits** (pre-deduplication),
+ * which is why we track `emitted` separately from `store.size` (the Store
+ * de-duplicates): the cap bounds parse *work*, not the final dataset size.
  */
-function collectCapped(
+function streamIntoStore(
   parser: QuadEmittingStream,
-  body: string,
+  body: RdfBody,
   maxQuads: number | undefined,
-  resolve: (quads: Quad[]) => void,
-  reject: (err: unknown) => void,
-): void {
-  const collected: Quad[] = [];
-  let settled = false;
+): Promise<DatasetCore> {
+  return new Promise<DatasetCore>((resolve, reject) => {
+    const store = new N3Store();
+    let emitted = 0;
+    let settled = false;
 
-  const fail = (err: unknown): void => {
-    if (settled) return;
-    settled = true;
-    // Stop further emissions / pending context jobs. `destroy()` is a
-    // no-op if the stream has already finished.
-    parser.destroy();
-    reject(err);
-  };
+    const fail = (err: unknown): void => {
+      if (settled) return;
+      settled = true;
+      // Stop further emissions / pending context jobs / source pumping.
+      // `destroy()` is a no-op if the stream has already finished.
+      parser.destroy();
+      reject(err);
+    };
 
-  parser.on('data', (quad: Quad) => {
-    if (settled) return;
-    if (maxQuads !== undefined && collected.length >= maxQuads) {
-      fail(maxQuadsError(maxQuads));
+    parser.on('data', (quad: Quad) => {
+      if (settled) return;
+      // Count BEFORE inserting so the cap bounds emitted statements
+      // (parse work), independent of the Store's de-duplication.
+      if (maxQuads !== undefined && emitted >= maxQuads) {
+        fail(maxQuadsError(maxQuads));
+        return;
+      }
+      emitted += 1;
+      store.add(quad);
+    });
+    parser.on('error', fail);
+    parser.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(store);
+    });
+
+    // Feed the parser. A byte stream is pumped chunk-by-chunk; a string is
+    // handed over in one `write` (still tokenised incrementally by the
+    // parser). Either way nothing here re-buffers the parsed quads.
+    if (typeof body === 'string') {
+      parser.write(body);
+      parser.end();
       return;
     }
-    collected.push(quad);
+    pumpReadableStream(body, parser, () => settled, fail);
   });
-  parser.on('error', fail);
-  parser.on('end', () => {
-    if (settled) return;
-    settled = true;
-    resolve(collected);
-  });
-  parser.write(body);
-  parser.end();
+}
+
+/**
+ * Pump a WHATWG `ReadableStream<Uint8Array>` into a `write`/`end`-style
+ * parser one chunk at a time, so the source is never fully buffered before
+ * parsing starts. Stops early (releasing the reader) once the parse has
+ * settled — e.g. a `maxQuads` cap aborted mid-stream — so we don't keep
+ * draining a stream whose result is already discarded.
+ */
+function pumpReadableStream(
+  source: ReadableStream<Uint8Array>,
+  parser: QuadEmittingStream,
+  isSettled: () => boolean,
+  fail: (err: unknown) => void,
+): void {
+  const reader = source.getReader();
+  const pump = (): void => {
+    reader.read().then(
+      ({ done, value }) => {
+        if (isSettled()) {
+          // The parse already finished/aborted; stop pulling from source.
+          reader.cancel().catch(() => {});
+          return;
+        }
+        if (done) {
+          parser.end();
+          return;
+        }
+        if (value !== undefined) parser.write(value);
+        pump();
+      },
+      (err) => {
+        fail(err);
+        reader.cancel().catch(() => {});
+      },
+    );
+  };
+  pump();
 }
 
 /** Build the typed cap-exceeded error for a given limit. */

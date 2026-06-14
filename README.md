@@ -2,10 +2,18 @@
 
 Canonical fetch + parse helpers for Solid RDF resources.
 
-Two functions, one error class. `parseRdf` dispatches a string body on
-its `Content-Type`; `fetchRdf` orchestrates an HTTP GET + parse and
-returns a parsed dataset alongside the strong-validator `ETag` and the
-raw `Response`.
+Two functions, one error class. `parseRdf` dispatches a body — a `string`
+or a `ReadableStream<Uint8Array>` (e.g. `Response.body`) — on its
+`Content-Type`; `fetchRdf` orchestrates an HTTP GET + parse and returns a
+parsed dataset alongside the strong-validator `ETag` and the raw
+`Response`.
+
+`parseRdf` **always streams**: both the n3 family (Turtle / N-Triples /
+N-Quads / TriG) and JSON-LD are driven through their streaming parsers,
+and each quad is pushed straight into the result dataset as it is emitted
+— never buffered into an intermediate array first. A `ReadableStream` body
+is pumped chunk-by-chunk; the optional `maxQuads` cap is an inline check
+during that stream (see below).
 
 This package is the single home for these helpers in Jesse Wright's
 Solid workspace. Other packages (`@jeswr/solid-patch`,
@@ -153,7 +161,9 @@ yourself before handing the dataset to your code.
 
 - Solid only uses Turtle and JSON-LD in practice (Solid Protocol §5.2).
 - `rdf-parse` requires a `Readable` source — a friction point in the
-  browser where we have a `string` body.
+  browser. Here `parseRdf` takes either a `string` or a WHATWG
+  `ReadableStream<Uint8Array>` and streams both via the parsers' own
+  streaming interfaces, no Node `Readable` shim required.
 - Bundle-size and tree-shake behaviour are markedly better here.
 
 ## License

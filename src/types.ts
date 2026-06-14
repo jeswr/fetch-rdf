@@ -41,7 +41,7 @@ export interface ParseRdfOptions {
    * the JSON-LD path.
    *
    * The cap is on **statements parsed from the body** (what the parser
-   * streams out), measured *before* `@rdfjs/dataset` de-duplicates. A
+   * streams out), measured *before* the result dataset de-duplicates. A
    * body with many duplicate statements is therefore bounded by its raw
    * statement count, not by the (possibly smaller) final dataset size —
    * which is the right semantics for a work/memory guard: it bounds the

@@ -11,6 +11,7 @@
  */
 
 export { parseRdf, extractMediaType, SUPPORTED_RDF_MEDIA_TYPES } from './parse.js';
+export type { RdfBody } from './parse.js';
 export { fetchRdf, DEFAULT_ACCEPT } from './fetch.js';
 export { RdfFetchError, ParseLimitError } from './errors.js';
 export type { RdfFetchErrorOptions, ParseLimitErrorOptions } from './errors.js';
