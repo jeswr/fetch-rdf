@@ -94,10 +94,11 @@ const JSON_LD_FAMILY = new Set<string>([
  *   default).
  * @param options - Optional. `baseIRI` resolves relative references in
  *   the body (in practice the resource URL itself); `maxQuads` caps the
- *   dataset size and aborts an over-cap parse with a
- *   {@link ParseLimitError}; `documentLoader` controls remote JSON-LD
- *   `@context` resolution — see {@link ParseRdfOptions}. By default a
- *   remote `@context` is **never** fetched (SSRF guard).
+ *   number of parsed statements (counted before de-duplication) and
+ *   aborts an over-cap parse with a {@link ParseLimitError};
+ *   `documentLoader` controls remote JSON-LD `@context` resolution — see
+ *   {@link ParseRdfOptions}. By default a remote `@context` is **never**
+ *   fetched (SSRF guard).
  * @throws {@link RdfFetchError} if the media type isn't one of
  *   {@link SUPPORTED_RDF_MEDIA_TYPES}, if the Content-Type header is
  *   malformed, if `maxQuads` is invalid, or if the underlying parser
