@@ -46,6 +46,58 @@ const ds = await parseRdf(turtleBody, 'text/turtle', {
 });
 ```
 
+### Safety options for `parseRdf`
+
+`parseRdf` accepts two safety knobs (in addition to `baseIRI`), both
+**off / safe by default** and backward compatible:
+
+```ts
+import { parseRdf, ParseLimitError } from '@jeswr/fetch-rdf';
+
+const ds = await parseRdf(body, contentType, {
+  // Cap the dataset size. The parse is aborted (the parser stream is
+  // destroyed) and rejects with a `ParseLimitError` the moment the count
+  // would exceed the cap — an OOM / expansion-bomb guard. Applies to both
+  // the n3 and JSON-LD paths. Unset = unbounded (the prior behaviour).
+  maxQuads: 100_000,
+
+  // Loader for remote JSON-LD `@context` URLs. See below.
+  // documentLoader: myAllowlistLoader,
+});
+```
+
+`ParseLimitError` subclasses `RdfFetchError`, so existing
+`instanceof RdfFetchError` handlers still catch a cap hit; branch on
+`instanceof ParseLimitError` (or its `limit` field) to single it out.
+
+#### Remote JSON-LD `@context` is never fetched by default (SSRF guard)
+
+`jsonld-streaming-parser` would otherwise dereference any remote
+`@context` IRI in a JSON-LD document over the network (via its built-in
+`FetchDocumentLoader`) — an SSRF / expansion-bomb vector driven by
+attacker-controlled data. `parseRdf` defaults to a loader that performs
+**no** network access and rejects on any remote-context lookup, so a
+remote `@context` can never trigger an outbound request from this library.
+
+For explicit control (e.g. an allowlist of trusted, cached/bundled
+contexts) pass your own `documentLoader`:
+
+```ts
+const ds = await parseRdf(jsonLdBody, 'application/ld+json', {
+  documentLoader: {
+    async load(url) {
+      if (url !== 'https://example.org/trusted-context.jsonld') {
+        throw new Error(`Untrusted context: ${url}`);
+      }
+      return { '@context': { /* … bundled context … */ } };
+    },
+  },
+});
+```
+
+This default flows through `fetchRdf` too — fetching and parsing a Solid
+resource never dereferences a remote `@context`.
+
 ### Default `Accept`
 
 `fetchRdf` defaults to:

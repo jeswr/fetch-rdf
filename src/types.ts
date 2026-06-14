@@ -6,6 +6,24 @@
 
 import type { DatasetCore } from '@rdfjs/types';
 
+/**
+ * Loader for remote JSON-LD `@context` documents.
+ *
+ * Structurally compatible with `jsonld-context-parser`'s `IDocumentLoader`
+ * (the type {@link JsonLdParser} accepts), declared locally so consumers
+ * of `@jeswr/fetch-rdf` don't have to depend on that transitive package.
+ *
+ * @see ParseRdfOptions.documentLoader
+ */
+export interface RemoteContextLoader {
+  /**
+   * Resolve the JSON-LD context at `url`. Returning a value triggers
+   * whatever side effect the implementation performs (e.g. a network
+   * fetch) — so a safe loader rejects instead of dereferencing.
+   */
+  load(url: string): Promise<unknown>;
+}
+
 /** Options for {@link parseRdf}. */
 export interface ParseRdfOptions {
   /**
@@ -14,6 +32,36 @@ export interface ParseRdfOptions {
    * accept `undefined` (no relative-IRI resolution).
    */
   baseIRI?: string;
+  /**
+   * Maximum number of quads to admit into the dataset. When set, the
+   * parse is aborted — the parser stream is destroyed and the promise
+   * rejects with a {@link ParseLimitError} — as soon as the count *would*
+   * exceed `maxQuads`. Bounds memory/CPU on hostile or accidentally-huge
+   * documents (an OOM / expansion-bomb guard). Applies to both the n3 and
+   * the JSON-LD path.
+   *
+   * Unset (the default) means **no cap** — the prior unbounded behaviour,
+   * so this is backward compatible. `0` rejects any non-empty document.
+   * Must be a non-negative integer when provided.
+   */
+  maxQuads?: number;
+  /**
+   * Loader for remote JSON-LD `@context` URLs.
+   *
+   * **Default: SSRF-safe.** `jsonld-streaming-parser` would otherwise use
+   * its built-in `FetchDocumentLoader`, which dereferences any remote
+   * `@context` IRI in the document over the network — an SSRF /
+   * expansion-bomb vector driven by attacker-controlled data. By default
+   * `parseRdf` passes a loader that **never** performs a network fetch and
+   * rejects on any remote-context lookup, so a remote `@context` can never
+   * trigger an outbound request from this library.
+   *
+   * Pass your own loader (e.g. an allowlist of trusted context URLs that
+   * returns cached/bundled context objects) for explicit control. Only
+   * affects the JSON-LD path; ignored for Turtle / N-Triples / N-Quads /
+   * TriG.
+   */
+  documentLoader?: RemoteContextLoader;
 }
 
 /** Options for {@link fetchRdf}. */

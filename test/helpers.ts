@@ -35,6 +35,41 @@ export const JSON_LD_SAMPLE = JSON.stringify({
   knows: 'http://example.org/bob',
 });
 
+/**
+ * A JSON-LD document whose `@context` is a *remote URL string*. Parsing
+ * it forces the parser to resolve the remote context — the SSRF vector
+ * `parseRdf`'s safe-by-default `documentLoader` must neutralise. The host
+ * is a reserved TEST-NET address (RFC 5737) so an accidental fetch is
+ * unambiguous and won't hit a real service.
+ */
+export const REMOTE_CONTEXT_URL = 'http://192.0.2.1/context.jsonld';
+export const JSON_LD_REMOTE_CONTEXT_SAMPLE = JSON.stringify({
+  '@context': REMOTE_CONTEXT_URL,
+  '@id': 'http://example.org/alice',
+  'http://xmlns.com/foaf/0.1/name': 'Alice',
+});
+
+/** Build an N-Triples body with `n` distinct triples (one quad each). */
+export function makeNTriples(n: number): string {
+  let out = '';
+  for (let i = 0; i < n; i += 1) {
+    out += `<http://example.org/s${i}> <http://example.org/p> "v${i}" .\n`;
+  }
+  return out;
+}
+
+/** Build a JSON-LD body that yields `n` quads (one property each). */
+export function makeJsonLd(n: number): string {
+  const node: Record<string, unknown> = {
+    '@context': { ex: 'http://example.org/' },
+    '@id': 'http://example.org/subject',
+  };
+  for (let i = 0; i < n; i += 1) {
+    node[`ex:p${i}`] = `v${i}`;
+  }
+  return JSON.stringify(node);
+}
+
 /** Build a `Response`-shaped object suitable for handing to a mock fetch.
  *
  * Note: the WHATWG `Response` constructor *adds* a default

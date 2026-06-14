@@ -49,3 +49,30 @@ export class RdfFetchError extends Error {
     if (options.contentType !== undefined) this.contentType = options.contentType;
   }
 }
+
+/** Optional context fields attached to a {@link ParseLimitError}. */
+export interface ParseLimitErrorOptions extends RdfFetchErrorOptions {
+  /** The configured `maxQuads` cap that was exceeded. */
+  limit?: number;
+}
+
+/**
+ * Thrown when a parse exceeds the caller-supplied `maxQuads` cap (see
+ * {@link ParseRdfOptions.maxQuads}). The parse is aborted as soon as the
+ * count *would* exceed `limit`, so it bounds memory/CPU on hostile or
+ * accidentally-huge documents (an expansion-bomb / OOM guard).
+ *
+ * Subclasses {@link RdfFetchError}, so existing `instanceof RdfFetchError`
+ * handlers still catch it; callers wanting to single out a cap hit can
+ * branch on `instanceof ParseLimitError` (or check the `limit` field).
+ */
+export class ParseLimitError extends RdfFetchError {
+  /** The configured `maxQuads` cap that was exceeded, if known. */
+  limit?: number;
+
+  constructor(message: string, options: ParseLimitErrorOptions = {}) {
+    super(message, options);
+    this.name = 'ParseLimitError';
+    if (options.limit !== undefined) this.limit = options.limit;
+  }
+}
