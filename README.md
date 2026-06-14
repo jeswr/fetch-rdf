@@ -67,7 +67,7 @@ const ds = await parseRdf(body, contentType, {
   // aborted (the parser stream is destroyed) and rejects with a
   // `ParseLimitError` the moment the emitted-quad count would exceed the
   // cap — an OOM / expansion-bomb guard. The count is measured before
-  // `@rdfjs/dataset` de-duplicates, so it bounds parse cost, not just the
+  // the result dataset de-duplicates, so it bounds parse cost, not just the
   // final dataset size. Applies to both the n3 and JSON-LD paths.
   // Unset = unbounded (the prior behaviour).
   maxQuads: 100_000,

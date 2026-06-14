@@ -70,11 +70,14 @@ describe('parseRdf always streams', () => {
     expect(pulls()).toBe(chunks.length);
   });
 
-  it('processes a deliberately huge uncapped input without materialising every statement (memory guard)', async () => {
+  it('processes a deliberately huge uncapped input and deduplicates via streaming (streaming dedup guard)', async () => {
     // 100k identical triples. The de-duplicating Store collapses these to a
-    // single quad — reachable ONLY by streaming each quad in and dropping it
-    // as a duplicate. A "collect every emitted statement into an array, then
-    // build the dataset" path would hold 100k Quad objects simultaneously.
+    // single quad. This verifies that parseRdf streams each quad into the
+    // Store as it is emitted (so duplicates are dropped on the fly) rather
+    // than collecting all emitted statements into an intermediate array first.
+    // The final dataset size of 1 is proof that deduplication happened; the
+    // structural streaming guarantee is covered by the gated multi-chunk test
+    // and the no-sync-buffering static guard (test/no-sync-buffering.test.ts).
     const COUNT = 100_000;
     const dup = '<http://example.org/s> <http://example.org/p> "v" .\n';
     const stream = chunkedByteStream(
