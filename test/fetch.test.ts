@@ -1,6 +1,19 @@
-import { describe, expect, it, vi } from 'vitest';
-import { fetchRdf, RdfFetchError, DEFAULT_ACCEPT } from '../src/index.js';
-import { JSON_LD_SAMPLE, TURTLE_SAMPLE, makeResponse } from './helpers.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  fetchRdf,
+  ParseLimitError,
+  RdfFetchError,
+  DEFAULT_ACCEPT,
+  type RemoteContextLoader,
+} from '../src/index.js';
+import {
+  JSON_LD_REMOTE_CONTEXT_SAMPLE,
+  JSON_LD_SAMPLE,
+  REMOTE_CONTEXT_URL,
+  TURTLE_SAMPLE,
+  makeNTriples,
+  makeResponse,
+} from './helpers.js';
 
 describe('fetchRdf', () => {
   it('GETs the URL with the default Accept header and parses Turtle', async () => {
@@ -166,5 +179,99 @@ describe('fetchRdf', () => {
         fetch: fetchMock as unknown as typeof fetch,
       }),
     ).rejects.toBeInstanceOf(RdfFetchError);
+  });
+
+  describe('forwards parse-side safety options', () => {
+    it('enforces maxQuads on the fetched body (over-cap rejects)', async () => {
+      const fetchMock = vi.fn(async () =>
+        makeResponse(makeNTriples(10), {
+          contentType: 'application/n-triples',
+          url: 'http://example.org/big',
+        }),
+      );
+
+      const err = await fetchRdf('http://example.org/big', {
+        fetch: fetchMock as unknown as typeof fetch,
+        maxQuads: 5,
+      }).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(ParseLimitError);
+      expect((err as ParseLimitError).limit).toBe(5);
+    });
+
+    it('leaves an under-cap fetched body unaffected', async () => {
+      const fetchMock = vi.fn(async () =>
+        makeResponse(TURTLE_SAMPLE, {
+          contentType: 'text/turtle',
+          url: 'http://example.org/r',
+        }),
+      );
+
+      const result = await fetchRdf('http://example.org/r', {
+        fetch: fetchMock as unknown as typeof fetch,
+        maxQuads: 100,
+      });
+      expect(result.dataset.size).toBe(5);
+    });
+
+    it('routes a fetched JSON-LD remote @context through a supplied documentLoader', async () => {
+      const fetchMock = vi.fn(async () =>
+        makeResponse(JSON_LD_REMOTE_CONTEXT_SAMPLE, {
+          contentType: 'application/ld+json',
+          url: 'http://example.org/jsonld',
+        }),
+      );
+      const loader: RemoteContextLoader = {
+        load: vi.fn(async () => ({
+          '@context': { name: 'http://xmlns.com/foaf/0.1/name' },
+        })),
+      };
+
+      const result = await fetchRdf('http://example.org/jsonld', {
+        fetch: fetchMock as unknown as typeof fetch,
+        documentLoader: loader,
+      });
+
+      expect((loader.load as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(
+        REMOTE_CONTEXT_URL,
+      );
+      expect(result.dataset.size).toBe(1);
+    });
+  });
+
+  describe('is SSRF-safe for fetched JSON-LD remote @context by default', () => {
+    let originalFetch: typeof globalThis.fetch;
+    let globalFetchSpy: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      originalFetch = globalThis.fetch;
+      // Any global fetch (a remote-context dereference) is an SSRF-guard
+      // failure. The resource itself is fetched via the injected mock, so
+      // the global must never be touched.
+      globalFetchSpy = vi.fn(async () => {
+        throw new Error('remote-context fetch must not happen');
+      });
+      globalThis.fetch = globalFetchSpy as unknown as typeof fetch;
+    });
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+    });
+
+    it('does not dereference the remote @context of a fetched JSON-LD body', async () => {
+      const fetchMock = vi.fn(async () =>
+        makeResponse(JSON_LD_REMOTE_CONTEXT_SAMPLE, {
+          contentType: 'application/ld+json',
+          url: 'http://example.org/jsonld',
+        }),
+      );
+
+      const err = await fetchRdf('http://example.org/jsonld', {
+        fetch: fetchMock as unknown as typeof fetch,
+      }).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(RdfFetchError);
+      expect(globalFetchSpy).not.toHaveBeenCalled();
+    });
   });
 });

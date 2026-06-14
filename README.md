@@ -55,16 +55,23 @@ const ds = await parseRdf(turtleBody, 'text/turtle', {
 import { parseRdf, ParseLimitError } from '@jeswr/fetch-rdf';
 
 const ds = await parseRdf(body, contentType, {
-  // Cap the dataset size. The parse is aborted (the parser stream is
-  // destroyed) and rejects with a `ParseLimitError` the moment the count
-  // would exceed the cap — an OOM / expansion-bomb guard. Applies to both
-  // the n3 and JSON-LD paths. Unset = unbounded (the prior behaviour).
+  // Cap the number of statements the parser may emit. The parse is
+  // aborted (the parser stream is destroyed) and rejects with a
+  // `ParseLimitError` the moment the emitted-quad count would exceed the
+  // cap — an OOM / expansion-bomb guard. The count is measured before
+  // `@rdfjs/dataset` de-duplicates, so it bounds parse cost, not just the
+  // final dataset size. Applies to both the n3 and JSON-LD paths.
+  // Unset = unbounded (the prior behaviour).
   maxQuads: 100_000,
 
   // Loader for remote JSON-LD `@context` URLs. See below.
   // documentLoader: myAllowlistLoader,
 });
 ```
+
+Both `maxQuads` and `documentLoader` are also settable on `fetchRdf`
+(via `FetchRdfOptions`), so the cap and the remote-`@context` policy apply
+on the fetch path too.
 
 `ParseLimitError` subclasses `RdfFetchError`, so existing
 `instanceof RdfFetchError` handlers still catch a cap hit; branch on

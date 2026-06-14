@@ -81,6 +81,22 @@ describe('parseRdf maxQuads cap', () => {
       expect(ds.size).toBe(50);
     });
 
+    it('counts emitted statements, not the de-duplicated dataset size', async () => {
+      // Five identical triples collapse to a 1-quad dataset, but the cap
+      // is on parsed statements (the work bound), so a cap of 3 must still
+      // reject — this pins the documented pre-dedup semantics.
+      const dupTriple =
+        '<http://example.org/s> <http://example.org/p> "v" .\n';
+      const body = dupTriple.repeat(5);
+      await expect(
+        parseRdf(body, 'application/n-triples', { maxQuads: 3 }),
+      ).rejects.toBeInstanceOf(ParseLimitError);
+
+      // With no cap, the same body still de-duplicates to one quad.
+      const ds = await parseRdf(body, 'application/n-triples');
+      expect(ds.size).toBe(1);
+    });
+
     it('still surfaces a genuine parse failure as RdfFetchError (not a cap)', async () => {
       const err = await parseRdf('this is { not valid turtle', 'text/turtle', {
         maxQuads: 100,

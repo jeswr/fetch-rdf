@@ -86,7 +86,16 @@ export async function fetchRdf(
     );
   }
 
-  const dataset = await parseRdf(body, rawContentType, { baseIRI: finalUrl });
+  const dataset = await parseRdf(body, rawContentType, {
+    baseIRI: finalUrl,
+    // Forward the parse-side safety controls so callers can cap quads and
+    // allowlist remote contexts on the fetch path too. The SSRF-safe
+    // remote-`@context` default applies regardless.
+    ...(options.maxQuads !== undefined && { maxQuads: options.maxQuads }),
+    ...(options.documentLoader !== undefined && {
+      documentLoader: options.documentLoader,
+    }),
+  });
 
   return {
     dataset,

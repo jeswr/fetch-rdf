@@ -103,7 +103,8 @@ const JSON_LD_FAMILY = new Set<string>([
  *   malformed, if `maxQuads` is invalid, or if the underlying parser
  *   throws.
  * @throws {@link ParseLimitError} (a subclass of {@link RdfFetchError})
- *   if the body would yield more than `maxQuads` quads.
+ *   if the body would yield more than `maxQuads` parsed statements
+ *   (counted before de-duplication).
  */
 export async function parseRdf(
   body: string,
@@ -310,7 +311,8 @@ function collectCapped(
 /** Build the typed cap-exceeded error for a given limit. */
 function maxQuadsError(limit: number): ParseLimitError {
   return new ParseLimitError(
-    `RDF document exceeds the configured maxQuads cap of ${limit}.`,
+    `RDF document exceeds the configured maxQuads cap of ${limit} ` +
+      'parsed statements.',
     { limit },
   );
 }

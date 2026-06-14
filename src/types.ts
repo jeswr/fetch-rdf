@@ -33,12 +33,19 @@ export interface ParseRdfOptions {
    */
   baseIRI?: string;
   /**
-   * Maximum number of quads to admit into the dataset. When set, the
-   * parse is aborted — the parser stream is destroyed and the promise
-   * rejects with a {@link ParseLimitError} — as soon as the count *would*
+   * Maximum number of quads the parser may emit. When set, the parse is
+   * aborted — the parser stream is destroyed and the promise rejects with
+   * a {@link ParseLimitError} — as soon as the emitted-quad count *would*
    * exceed `maxQuads`. Bounds memory/CPU on hostile or accidentally-huge
    * documents (an OOM / expansion-bomb guard). Applies to both the n3 and
    * the JSON-LD path.
+   *
+   * The cap is on **statements parsed from the body** (what the parser
+   * streams out), measured *before* `@rdfjs/dataset` de-duplicates. A
+   * body with many duplicate statements is therefore bounded by its raw
+   * statement count, not by the (possibly smaller) final dataset size —
+   * which is the right semantics for a work/memory guard: it bounds the
+   * cost of parsing, not just the result.
    *
    * Unset (the default) means **no cap** — the prior unbounded behaviour,
    * so this is backward compatible. `0` rejects any non-empty document.
@@ -64,8 +71,16 @@ export interface ParseRdfOptions {
   documentLoader?: RemoteContextLoader;
 }
 
-/** Options for {@link fetchRdf}. */
-export interface FetchRdfOptions {
+/**
+ * Options for {@link fetchRdf}.
+ *
+ * Extends {@link ParseRdfOptions} (minus `baseIRI`, which `fetchRdf`
+ * always derives from the final resolved URL) so the parse-side safety
+ * controls — `maxQuads` and `documentLoader` — are settable on the fetch
+ * path too. The SSRF-safe remote-`@context` default applies whether or
+ * not you set `documentLoader`.
+ */
+export interface FetchRdfOptions extends Omit<ParseRdfOptions, 'baseIRI'> {
   /**
    * The fetch implementation to use. Defaults to `globalThis.fetch` so
    * unauthenticated callers Just Work. Pass an authenticated fetch
