@@ -10,6 +10,7 @@
  */
 
 import { parseRdf } from './parse.js';
+import type { RdfBody } from './parse.js';
 import { RdfFetchError } from './errors.js';
 import type { FetchRdfOptions, FetchedRdf } from './types.js';
 
@@ -83,19 +84,15 @@ export async function fetchRdf(
   // into the streaming parser. We deliberately do NOT call `response.text()`
   // / `.arrayBuffer()` / `.json()` — those buffer the entire HTTP body into
   // memory before parsing (peak memory O(body)), defeating the end-to-end
-  // streaming guarantee. A null body (e.g. a 204/empty response, or a mock
-  // that omits it) is reported as a clear error rather than silently buffered.
-  if (response.body === null || response.body === undefined) {
-    throw new RdfFetchError(
-      `Response from ${finalUrl} had no body to stream (response.body is null).`,
-      {
-        url: finalUrl,
-        status: response.status,
-        ...(rawContentType !== null && { contentType: rawContentType }),
-      },
-    );
-  }
-  const body: ReadableStream<Uint8Array> = response.body;
+  // streaming guarantee.
+  //
+  // `response.body` is `null` for a successful no-body response (per the Fetch
+  // standard a `204`/`205` has no body) or for a mock that omits it. We fall
+  // back to the empty string `''` — which parses to an empty `Store` — rather
+  // than throwing, so a "No Content" RDF resource is a valid empty dataset.
+  // An empty string is NOT a buffered network body, so this preserves the
+  // no-whole-body-buffering guarantee for real streams.
+  const body: RdfBody = response.body ?? '';
 
   const dataset = await parseRdf(body, rawContentType, {
     baseIRI: finalUrl,

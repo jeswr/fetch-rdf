@@ -173,21 +173,31 @@ describe('fetchRdf', () => {
       return `<http://example.org/s${i}> <http://example.org/p> "v${i}" .\n`;
     }
 
-    it('throws RdfFetchError when response.body is null instead of buffering', async () => {
-      // A body-less response (e.g. 204 / empty) has no stream. The fetch
-      // layer must report this clearly — NOT fall back to response.text().
+    it('returns an empty dataset when response.body is null (e.g. 204), without buffering', async () => {
+      // A successful body-less response (per the Fetch standard a 204/205 has
+      // no body) has `response.body === null`. The fetch layer must treat that
+      // as a valid empty RDF resource — parse `''` into an empty Store — NOT
+      // fall back to response.text() and NOT throw. (An empty string is not a
+      // buffered network body, so the no-whole-body-buffering guarantee holds.)
       const bodyless = makeResponse('', { url: 'http://example.org/empty' });
       Object.defineProperty(bodyless, 'body', {
         value: null,
         configurable: true,
       });
+      // Reading the whole body would throw via this stub, proving we never do.
+      Object.defineProperty(bodyless, 'text', {
+        value: () => {
+          throw new Error('fetchRdf must not buffer the body for a null-body response');
+        },
+        configurable: true,
+      });
 
-      const err = await fetchRdf('http://example.org/empty', {
+      const result = await fetchRdf('http://example.org/empty', {
         fetch: (async () => bodyless) as unknown as typeof fetch,
-      }).catch((e: unknown) => e);
+      });
 
-      expect(err).toBeInstanceOf(RdfFetchError);
-      expect((err as RdfFetchError).url).toBe('http://example.org/empty');
+      expect(result.dataset.size).toBe(0);
+      expect(result.headers).toBeInstanceOf(Headers);
     });
 
     it('consumes a multi-chunk response.body INCREMENTALLY (parses before the body is drained)', async () => {
