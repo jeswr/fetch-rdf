@@ -14,6 +14,12 @@
 export { parseRdf, extractMediaType, SUPPORTED_RDF_MEDIA_TYPES } from './parse.js';
 export type { RdfBody } from './parse.js';
 export { fetchRdf } from './fetch.js';
-export { RdfFetchError } from './errors.js';
-export type { RdfFetchErrorOptions } from './errors.js';
-export type { ParseRdfOptions, FetchRdfOptions, FetchedRdf } from './types.js';
+export { RdfFetchError, ParseLimitError } from './errors.js';
+export type { RdfFetchErrorOptions, ParseLimitErrorOptions } from './errors.js';
+export type {
+  ParseRdfOptions,
+  FetchRdfOptions,
+  FetchedRdf,
+  RemoteContextLoader,
+  JsonLdContextDocument,
+} from './types.js';

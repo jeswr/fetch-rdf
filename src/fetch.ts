@@ -10,8 +10,11 @@
  */
 
 import { parseRdf } from './parse.js';
+import type { RdfBody } from './parse.js';
 import { RdfFetchError } from './errors.js';
 import type { FetchRdfOptions, FetchedRdf } from './types.js';
+
+// AUTHORED-BY Claude Opus 4.8
 
 /**
  * `Accept` header sent on every request. Turtle preferred (q=1.0
@@ -73,13 +76,39 @@ export async function fetchRdf(
     );
   }
 
-  // `response.body` is null when there's no body (e.g. 204) — fall back
-  // to an empty string so parseRdf still returns an (empty) dataset.
-  const dataset = await parseRdf(
-    response.body ?? '',
-    response.headers.get('content-type'),
-    { baseIRI: response.url || url },
-  );
+  const rawContentType = response.headers.get('content-type');
+  const finalUrl = response.url || url;
+
+  // Stream the body straight into the parser: hand `response.body` (a WHATWG
+  // `ReadableStream<Uint8Array>`) to `parseRdf`, which pumps it chunk-by-chunk
+  // into the streaming parser. We deliberately do NOT call `response.text()`
+  // / `.arrayBuffer()` / `.json()` — those buffer the entire HTTP body into
+  // memory before parsing (peak memory O(body)), defeating the end-to-end
+  // streaming guarantee.
+  //
+  // `response.body` is `null` for a successful no-body response (per the Fetch
+  // standard a `204`/`205` has no body) or for a mock that omits it. We fall
+  // back to the empty string `''` — which parses to an empty `Store` — rather
+  // than throwing, so a "No Content" RDF resource is a valid empty dataset.
+  // An empty string is NOT a buffered network body, so this preserves the
+  // no-whole-body-buffering guarantee for real streams.
+  const body: RdfBody = response.body ?? '';
+
+  const dataset = await parseRdf(body, rawContentType, {
+    baseIRI: finalUrl,
+    // Forward the parse-side safety controls so callers can cap quads and
+    // supply a safe remote-`@context` loader on the fetch path too. The
+    // JSON-LD remote-`@context` default follows upstream (remote fetch ON)
+    // unless `documentLoader` is set — see ParseRdfOptions.documentLoader.
+    ...(options.maxQuads !== undefined && { maxQuads: options.maxQuads }),
+    ...(options.documentLoader !== undefined && {
+      documentLoader: options.documentLoader,
+    }),
+  });
+
+  // Tightened public surface (#3): return just the parsed dataset + the
+  // response `Headers`. ETag / Content-Type / Link etc. all live on
+  // `headers`, so we don't surface a parallel set of fields that can drift.
   return { dataset, headers: response.headers };
 }
 
