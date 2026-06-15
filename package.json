@@ -52,7 +52,10 @@
     "@types/n3": "^1.16.0",
     "@types/node": "^22.0.0",
     "typescript": "^5.6.0",
-    "vitest": "^2.0.0"
+    "vitest": "^3.2.6"
+  },
+  "overrides": {
+    "esbuild": "^0.28.1"
   },
   "engines": {
     "node": ">=20"
