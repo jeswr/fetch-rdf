@@ -20,3 +20,6 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # Guard the published shape: the suite installs with ignore-scripts=true,
+      # so the tarball must ship a usable built dist/ (see scripts/verify-pack.mjs).
+      - run: npm run verify:pack
