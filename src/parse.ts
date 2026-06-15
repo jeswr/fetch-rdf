@@ -398,12 +398,22 @@ function pumpReadableStream(
         }
         if (value !== undefined) {
           const acceptedMore = parser.write(value);
+          // `write()` can synchronously emit `'data'`, which (under a
+          // `maxQuads` cap) can settle the parse mid-write. Re-check before
+          // parking: a `destroy()`-ed parser never fires `'drain'`, so we
+          // must NOT park on it once settled — cancel the reader directly
+          // instead. (`isSettled()` is read fresh, so this holds regardless
+          // of whether the local `cancel`/`cancelSource` wiring is in place.)
+          if (isSettled()) {
+            cancel();
+            return;
+          }
           if (!acceptedMore) {
             // Parser buffer is full — pause pulling until it drains, so we
             // don't read the whole source into the parser's buffer ahead of
-            // parsing. If the parse settles meanwhile, `cancel()` releases the
-            // reader directly (a `destroy()`-ed parser never fires `'drain'`),
-            // and the `cancelled` guard short-circuits a late `'drain'`.
+            // parsing. If the parse settles while parked, `cancelSource()`
+            // (invoked by streamIntoStore on settle) releases the reader, and
+            // the `cancelled` guard short-circuits a late `'drain'`.
             parser.once('drain', pump);
             return;
           }
