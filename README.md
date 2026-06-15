@@ -101,6 +101,18 @@ yourself before handing the dataset to your code.
   browser where we have a `string` body.
 - Bundle-size and tree-shake behaviour are markedly better here.
 
+## Packaging
+
+The published tarball ships a **prebuilt `dist/`** (compiled by `prepack` /
+`prepublishOnly` on the publisher), so the package is consumable under
+`ignore-scripts=true` — no install-time build is required. This matters for the
+Solid workspace, which installs with `ignore-scripts=true` for supply-chain
+hardening: consumers (`@jeswr/federation-client`, `solid-agent-notify`, …) get a
+usable module from a plain `npm install` with no lifecycle scripts run.
+`scripts/verify-pack.mjs` (run in CI via `npm run verify:pack`) packs the
+tarball and imports it from a throwaway `--ignore-scripts` install to guarantee
+this never regresses.
+
 ## License
 
 MIT — Jesse Wright.
