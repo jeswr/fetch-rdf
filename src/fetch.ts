@@ -72,34 +72,31 @@ export async function fetchRdf(
   const rawContentType = response.headers.get('content-type');
   const finalUrl = response.url || url;
 
-  // Stream the body straight into the parser when the response exposes a
-  // `ReadableStream` (real `fetch`), so the document is never fully
-  // buffered into a string before parsing. Fall back to `response.text()`
-  // for response shapes without a streamable body (e.g. some mocks). Both
-  // routes go through `parseRdf`, which always streams quad-by-quad.
-  let body: string | ReadableStream<Uint8Array>;
-  if (response.body !== null && response.body !== undefined) {
-    body = response.body;
-  } else {
-    try {
-      body = await response.text();
-    } catch (cause) {
-      throw new RdfFetchError(
-        `Failed to read response body from ${finalUrl}.`,
-        {
-          cause,
-          url: finalUrl,
-          ...(rawContentType !== null && { contentType: rawContentType }),
-        },
-      );
-    }
+  // Stream the body straight into the parser: hand `response.body` (a WHATWG
+  // `ReadableStream<Uint8Array>`) to `parseRdf`, which pumps it chunk-by-chunk
+  // into the streaming parser. We deliberately do NOT call `response.text()`
+  // / `.arrayBuffer()` / `.json()` — those buffer the entire HTTP body into
+  // memory before parsing (peak memory O(body)), defeating the end-to-end
+  // streaming guarantee. A null body (e.g. a 204/empty response, or a mock
+  // that omits it) is reported as a clear error rather than silently buffered.
+  if (response.body === null || response.body === undefined) {
+    throw new RdfFetchError(
+      `Response from ${finalUrl} had no body to stream (response.body is null).`,
+      {
+        url: finalUrl,
+        status: response.status,
+        ...(rawContentType !== null && { contentType: rawContentType }),
+      },
+    );
   }
+  const body: ReadableStream<Uint8Array> = response.body;
 
   const dataset = await parseRdf(body, rawContentType, {
     baseIRI: finalUrl,
     // Forward the parse-side safety controls so callers can cap quads and
-    // allowlist remote contexts on the fetch path too. The SSRF-safe
-    // remote-`@context` default applies regardless.
+    // supply a safe remote-`@context` loader on the fetch path too. The
+    // JSON-LD remote-`@context` default follows upstream (remote fetch ON)
+    // unless `documentLoader` is set — see ParseRdfOptions.documentLoader.
     ...(options.maxQuads !== undefined && { maxQuads: options.maxQuads }),
     ...(options.documentLoader !== undefined && {
       documentLoader: options.documentLoader,

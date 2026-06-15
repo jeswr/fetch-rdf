@@ -43,30 +43,6 @@ import type { DatasetCore, Quad } from '@rdfjs/types';
 import { RdfFetchError, ParseLimitError } from './errors.js';
 import type { ParseRdfOptions, RemoteContextLoader } from './types.js';
 
-/**
- * SSRF-safe default loader for remote JSON-LD `@context` URLs.
- *
- * `jsonld-streaming-parser` defaults to `jsonld-context-parser`'s
- * `FetchDocumentLoader`, which calls the global `fetch` on any remote
- * `@context` IRI found in the document — an SSRF / expansion-bomb vector
- * driven by attacker-controlled data. We replace it with a loader that
- * performs **no** network access and rejects instead, so a remote context
- * can never trigger an outbound request from `parseRdf`. Callers who need
- * remote contexts pass their own (allowlisted) loader.
- */
-const SAFE_NO_REMOTE_CONTEXT_LOADER: RemoteContextLoader = {
-  load(url: string): Promise<never> {
-    return Promise.reject(
-      new RdfFetchError(
-        `Refusing to dereference remote JSON-LD @context "${url}": ` +
-          'parseRdf does not fetch remote contexts by default (SSRF guard). ' +
-          'Pass a `documentLoader` to allowlist trusted contexts.',
-        { url },
-      ),
-    );
-  },
-};
-
 /** A non-negative-integer guard for {@link ParseRdfOptions.maxQuads}. */
 function validateMaxQuads(maxQuads: number | undefined): void {
   if (
@@ -132,8 +108,11 @@ export type RdfBody = string | ReadableStream<Uint8Array>;
  *   number of parsed statements (counted before de-duplication) and
  *   aborts an over-cap parse with a {@link ParseLimitError};
  *   `documentLoader` controls remote JSON-LD `@context` resolution — see
- *   {@link ParseRdfOptions}. By default a remote `@context` is **never**
- *   fetched (SSRF guard).
+ *   {@link ParseRdfOptions}. **⚠️ By default a remote `@context` IS
+ *   dereferenced over the network** (upstream `jsonld-streaming-parser`
+ *   behaviour) — an SSRF / DoS / data-exfiltration risk on untrusted input.
+ *   Pass an opt-in safe `documentLoader` (no-remote-fetch or allowlist) for
+ *   untrusted data.
  * @throws {@link RdfFetchError} if the media type isn't one of
  *   {@link SUPPORTED_RDF_MEDIA_TYPES}, if the Content-Type header is
  *   malformed, if `maxQuads` is invalid, or if the underlying parser
@@ -236,9 +215,13 @@ async function streamN3(
 /** Internal: stream a JSON-LD body through `JsonLdParser` into a fresh
  * `Store`, optionally aborting at a `maxQuads` cap.
  *
- * Remote `@context` resolution goes through `documentLoader`, defaulting
- * to {@link SAFE_NO_REMOTE_CONTEXT_LOADER} so a remote context can never
- * trigger an outbound network fetch.
+ * Remote `@context` resolution follows `JsonLdParser`'s **upstream default**
+ * unless the caller supplies a `documentLoader`: when `documentLoader` is
+ * `undefined` we do not set the option, so the parser uses its built-in
+ * `FetchDocumentLoader` and dereferences remote `@context` IRIs over the
+ * network. Callers parsing untrusted input pass an opt-in safe loader
+ * (no-remote-fetch or allowlist) to neutralise that SSRF / DoS vector — see
+ * {@link ParseRdfOptions.documentLoader}.
  *
  * Note: we deliberately do NOT pass `dataFactory: N3DataFactory` —
  * recent n3 versions (≥2.x) tightened the `literal()` argument
@@ -254,14 +237,13 @@ async function streamJsonLd(
   documentLoader: RemoteContextLoader | undefined,
   rawHeader: string,
 ): Promise<DatasetCore> {
+  // `RemoteContextLoader` is declared to match `jsonld-context-parser`'s
+  // `IDocumentLoader` (`load(url): Promise<JsonLdContextDocument>`), so no
+  // cast is needed. Only set `documentLoader` when the caller supplied one;
+  // otherwise let `JsonLdParser` use its native (remote-fetching) default.
   const parser = new JsonLdParser({
     ...(baseIRI !== undefined && { baseIRI }),
-    // Cast: `RemoteContextLoader` is structurally the loader interface
-    // jsonld-streaming-parser expects (`load(url): Promise<context>`),
-    // declared locally so consumers don't depend on the transitive
-    // `jsonld-context-parser` package.
-    documentLoader: (documentLoader ??
-      SAFE_NO_REMOTE_CONTEXT_LOADER) as never,
+    ...(documentLoader !== undefined && { documentLoader }),
   });
   try {
     return await streamIntoStore(parser, body, maxQuads);

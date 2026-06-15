@@ -121,6 +121,40 @@ export function gatedByteStream(
   return { stream, pulls: () => i };
 }
 
+/**
+ * Build a mock `Response` whose `body` is a caller-supplied
+ * `ReadableStream<Uint8Array>` — for proving `fetchRdf` streams the body
+ * chunk-by-chunk instead of buffering it. `text()`/`json()`/`arrayBuffer()`
+ * are stubbed to throw, so any accidental whole-body read by the fetch layer
+ * fails loudly rather than silently buffering.
+ */
+export function makeStreamingResponse(
+  stream: ReadableStream<Uint8Array>,
+  init: { contentType?: string; etag?: string; url?: string } = {},
+): Response {
+  const headers = new Headers();
+  headers.set('content-type', init.contentType ?? 'text/turtle');
+  if (init.etag !== undefined) headers.set('etag', init.etag);
+  const failBuffering = (): never => {
+    throw new Error(
+      'fetchRdf must not buffer the whole body (text/json/arrayBuffer called)',
+    );
+  };
+  const res = {
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    headers,
+    body: stream,
+    url: init.url ?? '',
+    text: failBuffering,
+    json: failBuffering,
+    arrayBuffer: failBuffering,
+    blob: failBuffering,
+  };
+  return res as unknown as Response;
+}
+
 /** Build a `Response`-shaped object suitable for handing to a mock fetch.
  *
  * Note: the WHATWG `Response` constructor *adds* a default

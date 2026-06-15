@@ -22,9 +22,14 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const PARSE_SRC = fileURLToPath(new URL('../src/parse.ts', import.meta.url));
+const FETCH_SRC = fileURLToPath(new URL('../src/fetch.ts', import.meta.url));
 
 function readParseSource(): string {
   return readFileSync(PARSE_SRC, 'utf8');
+}
+
+function readFetchSource(): string {
+  return readFileSync(FETCH_SRC, 'utf8');
 }
 
 /** Strip line and block comments so a `Parser.parse(` mention inside a
@@ -77,5 +82,34 @@ describe('parse.ts contains no synchronous buffering parser path (static guard)'
     // Positive assertion: the streaming parser IS present, so the guard
     // can't be satisfied by simply removing all n3 parsing.
     expect(code).toMatch(/new\s+N3StreamParser\b/);
+  });
+});
+
+describe('fetch.ts streams `response.body` and never buffers the whole HTTP body (static guard)', () => {
+  const code = stripComments(readFetchSource());
+
+  // The end-to-end streaming guarantee is undone the moment the fetch layer
+  // materialises the whole HTTP body before parsing: `await response.text()`
+  // (or `.arrayBuffer()` / `.json()`) reads the entire body into memory
+  // (peak O(body)) — exactly the buffering PR #7 set out to remove. The fetch
+  // path must instead hand `response.body` (a ReadableStream) to parseRdf.
+  it('does not call `response.text()` / `.arrayBuffer()` / `.json()` (it would buffer the whole body)', () => {
+    const BUFFERING_BODY_READ = /\.\s*(text|arrayBuffer|json|blob|bytes)\s*\(/;
+    const match = BUFFERING_BODY_READ.exec(code);
+    expect(
+      match,
+      'src/fetch.ts must NOT read the whole HTTP body via response.text()/.arrayBuffer()/' +
+        '.json()/.blob()/.bytes() — those buffer the entire body into memory and defeat ' +
+        `end-to-end streaming. Pass response.body (a ReadableStream) to parseRdf instead.${
+          match ? ` (found: "${match[0]}")` : ''
+        }`,
+    ).toBeNull();
+  });
+
+  it('streams `response.body` straight into the parser', () => {
+    // Positive assertion: the fetch path forwards response.body, so the guard
+    // can't be satisfied by simply not reading the body at all.
+    expect(code).toMatch(/response\.body/);
+    expect(code).toMatch(/parseRdf\s*\(/);
   });
 });

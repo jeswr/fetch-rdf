@@ -7,21 +7,45 @@
 import type { DatasetCore } from '@rdfjs/types';
 
 /**
+ * A JSON-LD `@context` document, as resolved by a {@link RemoteContextLoader}.
+ *
+ * Structurally compatible with `jsonld-context-parser`'s `IJsonLdContext`
+ * (the value its `IDocumentLoader.load()` resolves to): a plain object
+ * mapping term/keyword keys to context definitions, with the well-known
+ * JSON-LD keywords typed. Declared locally so consumers of `@jeswr/fetch-rdf`
+ * don't have to depend on that transitive package. The open index signature
+ * keeps it assignable to the upstream type without re-stating every term.
+ */
+export interface JsonLdContextDocument {
+  '@base'?: string | null;
+  '@vocab'?: string | null;
+  '@language'?: string;
+  '@version'?: number;
+  // Term/keyword definitions are open-ended in JSON-LD; mirror the upstream
+  // `IJsonLdContext` index signature (`[id: string]: any`) verbatim so this
+  // stays structurally assignable to `jsonld-context-parser`'s type without
+  // re-stating every term shape.
+  [term: string]: any;
+}
+
+/**
  * Loader for remote JSON-LD `@context` documents.
  *
  * Structurally compatible with `jsonld-context-parser`'s `IDocumentLoader`
  * (the type {@link JsonLdParser} accepts), declared locally so consumers
  * of `@jeswr/fetch-rdf` don't have to depend on that transitive package.
+ * `load()` resolves to a {@link JsonLdContextDocument} (the same shape
+ * upstream's `load()` returns), so passing one to `parseRdf` needs no cast.
  *
  * @see ParseRdfOptions.documentLoader
  */
 export interface RemoteContextLoader {
   /**
-   * Resolve the JSON-LD context at `url`. Returning a value triggers
-   * whatever side effect the implementation performs (e.g. a network
-   * fetch) — so a safe loader rejects instead of dereferencing.
+   * Resolve the JSON-LD context at `url` to a context object. Performing
+   * the lookup is the side effect a loader controls (e.g. a network fetch);
+   * a *safe* loader rejects instead of dereferencing a remote URL.
    */
-  load(url: string): Promise<unknown>;
+  load(url: string): Promise<JsonLdContextDocument>;
 }
 
 /** Options for {@link parseRdf}. */
@@ -55,18 +79,36 @@ export interface ParseRdfOptions {
   /**
    * Loader for remote JSON-LD `@context` URLs.
    *
-   * **Default: SSRF-safe.** `jsonld-streaming-parser` would otherwise use
-   * its built-in `FetchDocumentLoader`, which dereferences any remote
-   * `@context` IRI in the document over the network — an SSRF /
-   * expansion-bomb vector driven by attacker-controlled data. By default
-   * `parseRdf` passes a loader that **never** performs a network fetch and
-   * rejects on any remote-context lookup, so a remote `@context` can never
-   * trigger an outbound request from this library.
+   * **Default: upstream `jsonld-streaming-parser` behaviour — remote
+   * `@context` dereferencing is ON.** When unset, `parseRdf` does not touch
+   * the parser's `documentLoader`, so the parser uses its built-in
+   * `FetchDocumentLoader`, which **dereferences any remote `@context` IRI in
+   * the document over the network** (via the global `fetch`).
    *
-   * Pass your own loader (e.g. an allowlist of trusted context URLs that
-   * returns cached/bundled context objects) for explicit control. Only
-   * affects the JSON-LD path; ignored for Turtle / N-Triples / N-Quads /
-   * TriG.
+   * **⚠️ SECURITY:** with the default loader, parsing JSON-LD from an
+   * untrusted source is an **SSRF / DoS / data-exfiltration risk** — an
+   * attacker-supplied document can point `@context` at an internal URL or an
+   * expansion-bomb endpoint, and the parser will fetch it. For untrusted
+   * input you **MUST** pass an opt-in safe loader here — either a
+   * no-remote-fetch loader that rejects every remote URL, or an allowlist
+   * loader that returns only bundled/cached trusted contexts — ideally paired
+   * with {@link ParseRdfOptions.maxQuads} as a companion bound. Example
+   * no-remote-fetch loader:
+   *
+   * ```ts
+   * const noRemoteContexts: RemoteContextLoader = {
+   *   async load(url) {
+   *     throw new Error(`Refusing to dereference remote @context: ${url}`);
+   *   },
+   * };
+   * await parseRdf(body, 'application/ld+json', {
+   *   documentLoader: noRemoteContexts,
+   *   maxQuads: 100_000,
+   * });
+   * ```
+   *
+   * Only affects the JSON-LD path; ignored for Turtle / N-Triples /
+   * N-Quads / TriG.
    */
   documentLoader?: RemoteContextLoader;
 }
@@ -77,8 +119,13 @@ export interface ParseRdfOptions {
  * Extends {@link ParseRdfOptions} (minus `baseIRI`, which `fetchRdf`
  * always derives from the final resolved URL) so the parse-side safety
  * controls — `maxQuads` and `documentLoader` — are settable on the fetch
- * path too. The SSRF-safe remote-`@context` default applies whether or
- * not you set `documentLoader`.
+ * path too.
+ *
+ * **⚠️ SECURITY:** like `parseRdf`, `fetchRdf` follows the upstream JSON-LD
+ * default — a remote `@context` in a fetched document **is dereferenced over
+ * the network** unless you pass an opt-in safe {@link ParseRdfOptions.documentLoader}.
+ * For untrusted resources, pass a no-remote-fetch / allowlist loader (and
+ * `maxQuads`) — see {@link ParseRdfOptions.documentLoader}.
  */
 export interface FetchRdfOptions extends Omit<ParseRdfOptions, 'baseIRI'> {
   /**

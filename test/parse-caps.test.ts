@@ -3,9 +3,16 @@
  *
  *  1. `maxQuads` — aborts an over-cap parse (both n3 and JSON-LD paths)
  *     with a typed {@link ParseLimitError}; under-cap parses unaffected.
- *  2. SSRF-safe JSON-LD remote `@context` handling — a remote `@context`
- *     never triggers an outbound network fetch by default; an explicit
- *     `documentLoader` is honoured.
+ *  2. JSON-LD remote `@context` `documentLoader` — by DEFAULT the parser
+ *     follows upstream `jsonld-streaming-parser` (it would dereference a
+ *     remote `@context`), so the opt-in safe `documentLoader` is what
+ *     neutralises that SSRF vector. These tests prove: (a) the default
+ *     loader is the native one — a remote `@context` is routed to the
+ *     parser's own loader, not refused by us — and (b) an opt-in
+ *     no-remote-fetch / allowlist loader is honoured and refuses the
+ *     network. CI must NEVER actually reach a remote context, so the
+ *     remote-context sample uses a reserved TEST-NET host and the global
+ *     `fetch` is stubbed to fail loudly if anything tries to use it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -153,16 +160,27 @@ describe('parseRdf maxQuads cap', () => {
   });
 });
 
-describe('parseRdf JSON-LD remote @context SSRF safety', () => {
+describe('parseRdf JSON-LD remote @context documentLoader', () => {
   let fetchSpy: ReturnType<typeof vi.fn>;
   let originalFetch: typeof globalThis.fetch;
 
   beforeEach(() => {
     originalFetch = globalThis.fetch;
-    // Any outbound fetch is a failure of the SSRF guard. Make it both
-    // observable and harmless (no real network access).
-    fetchSpy = vi.fn(async () => {
-      throw new Error('network fetch must not happen during parseRdf');
+    // A stub for the global fetch the parser's NATIVE FetchDocumentLoader
+    // calls. It must NOT hit the real network (CI safety): it returns a
+    // canned JSON-LD context document for the reserved TEST-NET context URL,
+    // so we can prove the default loader is the native (fetching) one
+    // *without* any real request leaving the box.
+    fetchSpy = vi.fn(async (url: string) => {
+      if (url === REMOTE_CONTEXT_URL) {
+        return new Response(
+          JSON.stringify({
+            '@context': { name: 'http://xmlns.com/foaf/0.1/name' },
+          }),
+          { status: 200, headers: { 'content-type': 'application/ld+json' } },
+        );
+      }
+      throw new Error(`unexpected fetch in test: ${url}`);
     });
     globalThis.fetch = fetchSpy as unknown as typeof fetch;
   });
@@ -171,26 +189,51 @@ describe('parseRdf JSON-LD remote @context SSRF safety', () => {
     globalThis.fetch = originalFetch;
   });
 
-  it('does NOT fetch a remote @context by default', async () => {
+  it('DEFAULT: dereferences a remote @context via the native (fetching) loader', async () => {
+    // No documentLoader passed ⇒ parseRdf must not touch the parser's
+    // documentLoader option ⇒ the parser uses its built-in
+    // FetchDocumentLoader, which calls the (stubbed) global fetch. The proof
+    // the default is native: the global fetch IS called with the remote
+    // context URL, and the document then parses successfully.
+    const ds = await parseRdf(
+      JSON_LD_REMOTE_CONTEXT_SAMPLE,
+      'application/ld+json',
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      REMOTE_CONTEXT_URL,
+      expect.anything(),
+    );
+    expect(ds.size).toBe(1);
+  });
+
+  it('OPT-IN safe loader: refuses a remote @context (no network fetch)', async () => {
+    // A no-remote-fetch loader rejects every remote URL. Reference the mock
+    // directly (no casting through the interface) so the assertion is clean.
+    const load = vi.fn(async (url: string) => {
+      throw new Error(`refusing remote @context: ${url}`);
+    });
+    const loader: RemoteContextLoader = { load };
+
     const err = await parseRdf(
       JSON_LD_REMOTE_CONTEXT_SAMPLE,
       'application/ld+json',
+      { documentLoader: loader },
     ).catch((e: unknown) => e);
 
-    // The document is unparseable without its (refused) remote context,
-    // so it rejects — but crucially without any outbound request.
+    // The document is unparseable without its (refused) context ⇒ rejects,
+    // and crucially the native global fetch was never used.
     expect(err).toBeInstanceOf(RdfFetchError);
+    expect(load).toHaveBeenCalledWith(REMOTE_CONTEXT_URL);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('routes remote @context resolution through a supplied documentLoader instead of fetch', async () => {
-    const loader: RemoteContextLoader = {
-      load: vi.fn(async (url: string) => {
-        expect(url).toBe(REMOTE_CONTEXT_URL);
-        // Return a real (wrapped) context document so the body parses.
-        return { '@context': { name: 'http://xmlns.com/foaf/0.1/name' } };
-      }),
-    };
+  it('OPT-IN allowlist loader: routes remote @context resolution through it instead of fetch', async () => {
+    const load = vi.fn(async (url: string) => {
+      expect(url).toBe(REMOTE_CONTEXT_URL);
+      // Return a real (wrapped) context document so the body parses.
+      return { '@context': { name: 'http://xmlns.com/foaf/0.1/name' } };
+    });
+    const loader: RemoteContextLoader = { load };
 
     const ds = await parseRdf(
       JSON_LD_REMOTE_CONTEXT_SAMPLE,
@@ -198,9 +241,8 @@ describe('parseRdf JSON-LD remote @context SSRF safety', () => {
       { documentLoader: loader },
     );
 
-    expect((loader.load as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(
-      REMOTE_CONTEXT_URL,
-    );
+    expect(load).toHaveBeenCalledWith(REMOTE_CONTEXT_URL);
+    // The opt-in loader replaces the native one ⇒ no global fetch.
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(ds.size).toBe(1);
   });

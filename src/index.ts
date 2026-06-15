@@ -20,4 +20,5 @@ export type {
   FetchRdfOptions,
   FetchedRdf,
   RemoteContextLoader,
+  JsonLdContextDocument,
 } from './types.js';

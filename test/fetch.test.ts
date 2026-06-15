@@ -11,8 +11,10 @@ import {
   JSON_LD_SAMPLE,
   REMOTE_CONTEXT_URL,
   TURTLE_SAMPLE,
+  gatedByteStream,
   makeNTriples,
   makeResponse,
+  makeStreamingResponse,
 } from './helpers.js';
 
 describe('fetchRdf', () => {
@@ -181,6 +183,73 @@ describe('fetchRdf', () => {
     ).rejects.toBeInstanceOf(RdfFetchError);
   });
 
+  describe('streams response.body (no whole-body buffering)', () => {
+    function triple(i: number): string {
+      return `<http://example.org/s${i}> <http://example.org/p> "v${i}" .\n`;
+    }
+
+    it('throws RdfFetchError when response.body is null instead of buffering', async () => {
+      // A body-less response (e.g. 204 / empty) has no stream. The fetch
+      // layer must report this clearly — NOT fall back to response.text().
+      const bodyless = makeResponse('', { url: 'http://example.org/empty' });
+      Object.defineProperty(bodyless, 'body', {
+        value: null,
+        configurable: true,
+      });
+
+      const err = await fetchRdf('http://example.org/empty', {
+        fetch: (async () => bodyless) as unknown as typeof fetch,
+      }).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(RdfFetchError);
+      expect((err as RdfFetchError).url).toBe('http://example.org/empty');
+    });
+
+    it('consumes a multi-chunk response.body INCREMENTALLY (parses before the body is drained)', async () => {
+      const chunks = [triple(0), triple(1), triple(2), triple(3), triple(4)];
+
+      let openGate!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        openGate = resolve;
+      });
+      const { stream, pulls } = gatedByteStream(chunks, gate);
+
+      const streamingResponse = makeStreamingResponse(stream, {
+        contentType: 'application/n-triples',
+        url: 'http://example.org/streamed',
+      });
+      // The mock's text()/json()/arrayBuffer() all throw — so if fetchRdf
+      // tried to buffer the whole body, this test would reject, not stream.
+      const fetchMock = vi.fn(async () => streamingResponse);
+
+      let resolved = false;
+      const resultPromise = fetchRdf('http://example.org/streamed', {
+        fetch: fetchMock as unknown as typeof fetch,
+      }).then((r) => {
+        resolved = true;
+        return r;
+      });
+
+      // Let the parser pull and process every chunk up to the gated last one.
+      await new Promise((r) => setTimeout(r, 50));
+
+      // Proof of end-to-end streaming: earlier chunks were pulled (and
+      // parsed) while the body is still open at the gated final chunk, and
+      // the fetch has NOT resolved. A buffer-then-parse fetch layer could not
+      // have made this mid-stream progress — and would have thrown via the
+      // stubbed text()/json()/arrayBuffer().
+      expect(pulls()).toBe(chunks.length - 1);
+      expect(resolved).toBe(false);
+
+      // Release the final chunk; the fetch now completes with all quads.
+      openGate();
+      const result = await resultPromise;
+      expect(resolved).toBe(true);
+      expect(result.dataset.size).toBe(chunks.length);
+      expect(pulls()).toBe(chunks.length);
+    });
+  });
+
   describe('forwards parse-side safety options', () => {
     it('enforces maxQuads on the fetched body (over-cap rejects)', async () => {
       const fetchMock = vi.fn(async () =>
@@ -221,35 +290,46 @@ describe('fetchRdf', () => {
           url: 'http://example.org/jsonld',
         }),
       );
-      const loader: RemoteContextLoader = {
-        load: vi.fn(async () => ({
-          '@context': { name: 'http://xmlns.com/foaf/0.1/name' },
-        })),
-      };
+      // Reference the mock directly (no casting through the interface type)
+      // so the assertion reads cleanly.
+      const load = vi.fn(async () => ({
+        '@context': { name: 'http://xmlns.com/foaf/0.1/name' },
+      }));
+      const loader: RemoteContextLoader = { load };
 
       const result = await fetchRdf('http://example.org/jsonld', {
         fetch: fetchMock as unknown as typeof fetch,
         documentLoader: loader,
       });
 
-      expect((loader.load as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(
-        REMOTE_CONTEXT_URL,
-      );
+      expect(load).toHaveBeenCalledWith(REMOTE_CONTEXT_URL);
       expect(result.dataset.size).toBe(1);
     });
   });
 
-  describe('is SSRF-safe for fetched JSON-LD remote @context by default', () => {
+  describe('fetched JSON-LD remote @context follows the documentLoader policy', () => {
     let originalFetch: typeof globalThis.fetch;
     let globalFetchSpy: ReturnType<typeof vi.fn>;
 
     beforeEach(() => {
       originalFetch = globalThis.fetch;
-      // Any global fetch (a remote-context dereference) is an SSRF-guard
-      // failure. The resource itself is fetched via the injected mock, so
-      // the global must never be touched.
-      globalFetchSpy = vi.fn(async () => {
-        throw new Error('remote-context fetch must not happen');
+      // Stub the global fetch the parser's NATIVE FetchDocumentLoader calls.
+      // Returns a canned context for the reserved TEST-NET URL so the
+      // default-loader path can complete WITHOUT a real network request
+      // (CI safety). The resource itself is fetched via the injected mock.
+      globalFetchSpy = vi.fn(async (url: string) => {
+        if (url === REMOTE_CONTEXT_URL) {
+          return new Response(
+            JSON.stringify({
+              '@context': { name: 'http://xmlns.com/foaf/0.1/name' },
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/ld+json' },
+            },
+          );
+        }
+        throw new Error(`unexpected global fetch in test: ${url}`);
       });
       globalThis.fetch = globalFetchSpy as unknown as typeof fetch;
     });
@@ -258,7 +338,10 @@ describe('fetchRdf', () => {
       globalThis.fetch = originalFetch;
     });
 
-    it('does not dereference the remote @context of a fetched JSON-LD body', async () => {
+    it('DEFAULT: dereferences a fetched JSON-LD remote @context via the native loader', async () => {
+      // No documentLoader ⇒ upstream jsonld default ⇒ the remote @context is
+      // dereferenced via the (stubbed) global fetch. Proof: the global fetch
+      // is called with the remote-context URL and the document parses.
       const fetchMock = vi.fn(async () =>
         makeResponse(JSON_LD_REMOTE_CONTEXT_SAMPLE, {
           contentType: 'application/ld+json',
@@ -266,11 +349,36 @@ describe('fetchRdf', () => {
         }),
       );
 
+      const result = await fetchRdf('http://example.org/jsonld', {
+        fetch: fetchMock as unknown as typeof fetch,
+      });
+
+      expect(globalFetchSpy).toHaveBeenCalledWith(
+        REMOTE_CONTEXT_URL,
+        expect.anything(),
+      );
+      expect(result.dataset.size).toBe(1);
+    });
+
+    it('OPT-IN safe loader: refuses a fetched remote @context (no network dereference)', async () => {
+      const fetchMock = vi.fn(async () =>
+        makeResponse(JSON_LD_REMOTE_CONTEXT_SAMPLE, {
+          contentType: 'application/ld+json',
+          url: 'http://example.org/jsonld',
+        }),
+      );
+      const load = vi.fn(async (url: string) => {
+        throw new Error(`refusing remote @context: ${url}`);
+      });
+      const loader: RemoteContextLoader = { load };
+
       const err = await fetchRdf('http://example.org/jsonld', {
         fetch: fetchMock as unknown as typeof fetch,
+        documentLoader: loader,
       }).catch((e: unknown) => e);
 
       expect(err).toBeInstanceOf(RdfFetchError);
+      expect(load).toHaveBeenCalledWith(REMOTE_CONTEXT_URL);
       expect(globalFetchSpy).not.toHaveBeenCalled();
     });
   });
