@@ -267,7 +267,13 @@ interface QuadEmittingStream {
   on(event: 'data', listener: (quad: Quad) => void): unknown;
   on(event: 'error', listener: (err: unknown) => void): unknown;
   on(event: 'end', listener: () => void): unknown;
-  write(chunk: string | Uint8Array): unknown;
+  /** Register a one-shot `'drain'` listener (Node `Writable` backpressure
+   * signal: emitted once after a `write()` returned `false` and the internal
+   * buffer has drained below its high-water mark). */
+  once(event: 'drain', listener: () => void): unknown;
+  /** Node `Writable.write`: returns `false` when the internal buffer is over
+   * its high-water mark, i.e. the caller should pause until `'drain'`. */
+  write(chunk: string | Uint8Array): boolean;
   end(): unknown;
   destroy(): unknown;
 }
@@ -299,6 +305,11 @@ function streamIntoStore(
     const store = new N3Store();
     let emitted = 0;
     let settled = false;
+    // Set when pumping a ReadableStream: cancels the source reader so a
+    // settled parse (cap hit / error / end) stops pulling immediately, even
+    // if the pump is parked waiting on the parser's `'drain'` (which a
+    // `destroy()` would otherwise never fire).
+    let cancelSource: (() => void) | undefined;
 
     const fail = (err: unknown): void => {
       if (settled) return;
@@ -306,6 +317,7 @@ function streamIntoStore(
       // Stop further emissions / pending context jobs / source pumping.
       // `destroy()` is a no-op if the stream has already finished.
       parser.destroy();
+      cancelSource?.();
       reject(err);
     };
 
@@ -324,6 +336,7 @@ function streamIntoStore(
     parser.on('end', () => {
       if (settled) return;
       settled = true;
+      cancelSource?.();
       resolve(store);
     });
 
@@ -335,46 +348,76 @@ function streamIntoStore(
       parser.end();
       return;
     }
-    pumpReadableStream(body, parser, () => settled, fail);
+    cancelSource = pumpReadableStream(body, parser, () => settled, fail);
   });
 }
 
 /**
  * Pump a WHATWG `ReadableStream<Uint8Array>` into a `write`/`end`-style
  * parser one chunk at a time, so the source is never fully buffered before
- * parsing starts. Stops early (releasing the reader) once the parse has
- * settled — e.g. a `maxQuads` cap aborted mid-stream — so we don't keep
- * draining a stream whose result is already discarded.
+ * parsing starts.
+ *
+ * **Honours parser backpressure**: a chunk is only pulled from the source
+ * after the previous `parser.write()` accepted it. When `write()` returns
+ * `false` (the parser's internal buffer is over its high-water mark), we
+ * pause pulling and resume on the parser's `'drain'` event — so the source
+ * is read no faster than the parser consumes it, keeping peak memory bounded
+ * by the parser's buffer (not by the body size) and letting a `maxQuads` cap
+ * abort before the whole source has been drained into the parser.
+ *
+ * Returns a `cancel` callback the caller invokes the moment the parse settles
+ * (cap hit / error / end), so the source reader is released immediately —
+ * even if the pump is parked waiting on the parser's `'drain'` (which a
+ * `destroy()`-ed parser never fires).
  */
 function pumpReadableStream(
   source: ReadableStream<Uint8Array>,
   parser: QuadEmittingStream,
   isSettled: () => boolean,
   fail: (err: unknown) => void,
-): void {
+): () => void {
   const reader = source.getReader();
+  let cancelled = false;
+  const cancel = (): void => {
+    if (cancelled) return;
+    cancelled = true;
+    reader.cancel().catch(() => {});
+  };
   const pump = (): void => {
+    if (cancelled) return;
     reader.read().then(
       ({ done, value }) => {
         if (isSettled()) {
           // The parse already finished/aborted; stop pulling from source.
-          reader.cancel().catch(() => {});
+          cancel();
           return;
         }
         if (done) {
           parser.end();
           return;
         }
-        if (value !== undefined) parser.write(value);
+        if (value !== undefined) {
+          const acceptedMore = parser.write(value);
+          if (!acceptedMore) {
+            // Parser buffer is full — pause pulling until it drains, so we
+            // don't read the whole source into the parser's buffer ahead of
+            // parsing. If the parse settles meanwhile, `cancel()` releases the
+            // reader directly (a `destroy()`-ed parser never fires `'drain'`),
+            // and the `cancelled` guard short-circuits a late `'drain'`.
+            parser.once('drain', pump);
+            return;
+          }
+        }
         pump();
       },
       (err) => {
         fail(err);
-        reader.cancel().catch(() => {});
+        cancel();
       },
     );
   };
   pump();
+  return cancel;
 }
 
 /** Build the typed cap-exceeded error for a given limit. */
