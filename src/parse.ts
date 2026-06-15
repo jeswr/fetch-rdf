@@ -8,11 +8,12 @@
  * parser directly. N-Triples and N-Quads are routed through n3 too,
  * since the n3 parser handles them natively.
  *
- * This is a deliberate non-use of `rdf-parse`: that package pulls in
- * every RDF serialisation we don't need, complicates browser bundling,
- * and forces a `Readable.from` shim on string bodies. The dispatch
- * pattern below is the same one documented in the master-repo
- * `solid-pod-data-access` skill.
+ * Both n3's `StreamParser` and `jsonld-streaming-parser` are Node
+ * `Transform` streams, so we feed body chunks in as they arrive and
+ * push each emitted quad straight into an `N3.Store`. The full body
+ * is never materialised as a single string and the quads are never
+ * collected into an intermediate array — important for large
+ * resources.
  *
  * ## Always-stream invariant
  *
@@ -38,8 +39,9 @@
 
 import contentType from 'content-type';
 import { Store as N3Store, StreamParser as N3StreamParser } from 'n3';
+import type { Store } from 'n3';
 import { JsonLdParser } from 'jsonld-streaming-parser';
-import type { DatasetCore, Quad } from '@rdfjs/types';
+import type { Quad } from '@rdfjs/types';
 import { RdfFetchError, ParseLimitError } from './errors.js';
 import type { ParseRdfOptions, RemoteContextLoader } from './types.js';
 
@@ -89,7 +91,7 @@ export type RdfBody = string | ReadableStream<Uint8Array>;
 
 /**
  * Parse a Turtle / N-Triples / N-Quads / TriG / JSON-LD body into a
- * fresh in-memory `DatasetCore`.
+ * fresh in-memory N3 {@link Store}.
  *
  * The body is **always streamed** through the relevant streaming parser
  * (n3 {@link N3StreamParser} or `jsonld-streaming-parser`'s
@@ -125,7 +127,7 @@ export async function parseRdf(
   body: RdfBody,
   contentTypeHeader: string | null,
   options: ParseRdfOptions = {},
-): Promise<DatasetCore> {
+): Promise<Store> {
   const rawHeader = contentTypeHeader ?? 'text/turtle';
   let mediaType: string;
   try {
@@ -192,7 +194,7 @@ async function streamN3(
   baseIRI: string | undefined,
   maxQuads: number | undefined,
   rawHeader: string,
-): Promise<DatasetCore> {
+): Promise<Store> {
   // n3's parsers accept an optional `format` so they switch into
   // line-mode / quads-mode based on the media type. Passing the media
   // type keeps the parser's own dispatch in charge.
@@ -236,7 +238,7 @@ async function streamJsonLd(
   maxQuads: number | undefined,
   documentLoader: RemoteContextLoader | undefined,
   rawHeader: string,
-): Promise<DatasetCore> {
+): Promise<Store> {
   // `RemoteContextLoader` is declared to match `jsonld-context-parser`'s
   // `IDocumentLoader` (`load(url): Promise<JsonLdContextDocument>`), so no
   // cast is needed. Only set `documentLoader` when the caller supplied one;
@@ -300,8 +302,8 @@ function streamIntoStore(
   parser: QuadEmittingStream,
   body: RdfBody,
   maxQuads: number | undefined,
-): Promise<DatasetCore> {
-  return new Promise<DatasetCore>((resolve, reject) => {
+): Promise<Store> {
+  return new Promise<Store>((resolve, reject) => {
     const store = new N3Store();
     let emitted = 0;
     let settled = false;
