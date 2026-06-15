@@ -1,0 +1,19 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jeswr/full-solid-ecosystem/main/tracking/schema/suite.schema.json",
+  "id": "fetch-rdf",
+  "kind": "package",
+  "name": "Fetch RDF",
+  "repo": "https://github.com/jeswr/fetch-rdf",
+  "category": "developer-tooling",
+  "maturity": "beta",
+  "visibility": "public",
+  "stack": {
+    "language": "TypeScript",
+    "runtime": "Node >=20",
+    "rdf": "n3 (Turtle / N-Triples / N-Quads), jsonld-streaming-parser (JSON-LD)",
+    "conneg": "content-type (Content-Type dispatch)",
+    "test": "vitest"
+  },
+  "dependsOn": [],
+  "federation": null
+}
